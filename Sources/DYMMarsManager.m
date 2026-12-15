@@ -208,7 +208,17 @@ void DYMLogMessage(NSString *format, ...) {
         _timer = [NSTimer scheduledTimerWithTimeInterval:30
                                                  repeats:YES
                                                    block:^(NSTimer *timer) { [self checkAutoClaimIfDue]; }];
-        DYMLogMessage(@"已启动（%@）", [DYMMarsNetwork backendDescription]);
+        NSString *appVersion = [NSBundle mainBundle].infoDictionary[@"CFBundleShortVersionString"] ?: @"?";
+        DYMLogMessage(@"抖音版本 %@", appVersion);
+        DYMLogMessage(@"网络后端：%@", [DYMMarsNetwork backendDescription]);
+        DYMLogMessage(@"JSON 序列化器：%@", [DYMMarsNetwork jsonSerializerName]);
+        Class convClass = NSClassFromString(@"TIMXOConversation");
+        if (convClass) {
+            NSString *ivars = [[DYMMarsReflect ivarNamesForClass:convClass] componentsJoinedByString:@","];
+            if (ivars.length > 400) ivars = [ivars substringToIndex:400];
+            DYMLogMessage(@"TIMXOConversation ivars: %@", ivars);
+        }
+        DYMLogMessage(@"已启动");
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(8 * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{ [self checkAutoClaimIfDue]; });
     });
@@ -575,7 +585,8 @@ void DYMLogMessage(NSString *format, ...) {
             NSInteger status = DYMMarsStatusCode(json);
             if (status != 0) {
                 [self bumpStat:stats key:@"unavailable"];
-                DYMLogMessage(@"任务列表被拒绝（status=%ld）", (long)status);
+                DYMLogMessage(@"任务列表被拒绝（shortId=%@ status=%ld）body=%@",
+                              [target[@"shortId"] description], (long)status, [self shortJSON:json]);
                 next();
                 return;
             }
@@ -644,7 +655,8 @@ void DYMLogMessage(NSString *format, ...) {
                 DYMLogMessage(@"该奖励已领过");
             } else {
                 [self bumpStat:stats key:@"failed"];
-                DYMLogMessage(@"领取被拒绝（status=%ld）", (long)status);
+                DYMLogMessage(@"领取被拒绝（shortId=%@ status=%ld）body=%@",
+                              [target[@"shortId"] description], (long)status, [self shortJSON:json]);
                 next();
                 return;
             }
@@ -676,6 +688,23 @@ void DYMLogMessage(NSString *format, ...) {
     return [NSString stringWithFormat:@"完成。成功领取 %@ 个火星 · 已领过 %@ · 无任务 %@ · 失败 %@ · 未读到 %@（扫描 %@ 个会话）",
             stats[@"claimed"], stats[@"already"], stats[@"noTasks"], stats[@"failed"],
             stats[@"unavailable"], stats[@"scanned"]];
+}
+
+- (NSString *)shortJSON:(id)json {
+    NSString *s = nil;
+    if ([json isKindOfClass:NSData.class]) {
+        s = [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding];
+    } else if ([json isKindOfClass:NSString.class]) {
+        s = json;
+    } else if (json) {
+        @try {
+            NSData *d = [NSJSONSerialization dataWithJSONObject:json options:0 error:nil];
+            if (d) s = [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding];
+        } @catch (NSException *e) {}
+    }
+    if (!s.length) s = [json description] ?: @"";
+    if (s.length > 400) s = [s substringToIndex:400];
+    return s;
 }
 
 - (void)recordResult:(NSString *)result manual:(BOOL)manual answered:(BOOL)answered {
