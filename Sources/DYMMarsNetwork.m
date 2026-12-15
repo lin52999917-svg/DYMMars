@@ -97,21 +97,36 @@ static id DYMMarsFetchManager(void) {
     return nil;
 }
 
-static SEL DYMMarsBestSelector(id manager) {
-    NSArray<NSString *> *preferred = @[
-        @"requestForJSONWithURL:params:method:needCommonParams:callback:",
-        @"requestForJSONWithURL:params:method:needCommonParams:requestSerializer:responseSerializer:autoResume:callback:",
-        @"requestForJSONWithURL:params:method:needCommonParams:headerField:requestSerializer:responseSerializer:autoResume:verifyRequest:isCustomizedCookie:callback:callbackWithResponse:",
-        @"requestForJSONWithURL_:params:method:needCommonParams:headerField:requestSerializer:responseSerializer:autoResume:verifyRequest:isCustomizedCookie:callback:callbackWithResponse:",
-        @"requestForJSONWithURL_:params:method:needCommonParams:headerField:requestSerializer:responseSerializer:autoResume:verifyRequest:isCustomizedCookie:callback:callbackWithResponse:dispatch_queue:",
-        @"requestForJSONWithResponse:params:method:needCommonParams:callback:",
-        @"requestForJSONWithResponse:params:method:needCommonParams:requestSerializer:responseSerializer:autoResume:callback:",
-    ];
-    for (NSString *name in preferred) {
+static NSArray<NSString *> * DYMMarsSelectorCandidates(void) {
+    static NSArray<NSString *> *list = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        list = @[
+            @"requestForJSONWithURL:params:method:needCommonParams:callback:",
+            @"requestForJSONWithURL:params:method:needCommonParams:requestSerializer:responseSerializer:autoResume:callback:",
+            @"requestForJSONWithURL:params:method:needCommonParams:headerField:requestSerializer:responseSerializer:autoResume:verifyRequest:isCustomizedCookie:callback:callbackWithResponse:",
+            @"requestForJSONWithURL_:params:method:needCommonParams:headerField:requestSerializer:responseSerializer:autoResume:verifyRequest:isCustomizedCookie:callback:callbackWithResponse:",
+            @"requestForJSONWithURL_:params:method:needCommonParams:headerField:requestSerializer:responseSerializer:autoResume:verifyRequest:isCustomizedCookie:callback:callbackWithResponse:dispatch_queue:",
+            @"requestForJSONWithResponse:params:method:needCommonParams:callback:",
+            @"requestForJSONWithResponse:params:method:needCommonParams:requestSerializer:responseSerializer:autoResume:callback:",
+        ];
+    });
+    return list;
+}
+
+static SEL DYMMarsBestSelector(id manager, BOOL forPost) {
+    for (NSString *name in DYMMarsSelectorCandidates()) {
+        // POST 必须带 requestSerializer 才能指定 JSON 序列化；GET 无所谓
+        if (forPost && ![name containsString:@"requestSerializer:"]) continue;
         SEL sel = NSSelectorFromString(name);
         if ([manager respondsToSelector:sel]) return sel;
     }
-    // 兜底：动态扫描 requestForJSONWithURL/Response 系列，选参数最少、无 callbackWithResponse 的
+    // 兜底：POST 实在没有带 requestSerializer 的方法，退回最简单的方法（form body）
+    if (forPost) {
+        SEL sel = NSSelectorFromString(@"requestForJSONWithURL:params:method:needCommonParams:callback:");
+        if ([manager respondsToSelector:sel]) return sel;
+    }
+    // 再兜底：动态扫描 requestForJSONWithURL/Response 系列，选参数最少、无 callbackWithResponse 的
     NSMutableArray<NSDictionary *> *candidates = [NSMutableArray array];
     Class cls = [manager class];
     while (cls && cls != NSObject.class) {
@@ -122,6 +137,7 @@ static SEL DYMMarsBestSelector(id manager) {
             if (![name hasPrefix:@"requestForJSONWithURL"] && ![name hasPrefix:@"requestForJSONWithResponse"]) continue;
             if (![name containsString:@"params:"] || ![name containsString:@"method:"] || ![name containsString:@"callback:"]) continue;
             if ([name containsString:@"Binary"]) continue;
+            if (forPost && ![name containsString:@"requestSerializer:"]) continue;
             NSUInteger args = [[name componentsSeparatedByString:@":"] count] - 1;
             [candidates addObject:@{ @"name": name, @"args": @(args) }];
         }
@@ -151,6 +167,96 @@ static Class DYMMarsSerializerClass(id manager, NSString *propertyName) {
     return Nil;
 }
 
+#pragma mark - JSON 请求序列化器（运行时发现 / 动态子类）
+
+// 覆盖实现：让父类按 form 编码生成请求（顺便带上公共参数和签名准备），
+// 然后把 body 换成 JSON。签名由后面的 C 引擎按最终请求计算，所以是安全的。
+static IMP sDYMMarsJSONOrigFullIMP = NULL; // URLRequestWithURL:headerField:params:method:constructingBodyBlock:commonParams:
+static IMP sDYMMarsJSONOrigShortIMP = NULL; // URLRequestWithURL:params:method:constructingBodyBlock:commonParams:
+
+static void DYMMarsJSONizeRequest(id request, id params, id method) {
+    if (!request || ![params isKindOfClass:NSDictionary.class]) return;
+    NSString *m = [method uppercaseString];
+    if (![m isEqualToString:@"POST"] && ![m isEqualToString:@"PUT"]) return;
+    @try {
+        NSData *json = [NSJSONSerialization dataWithJSONObject:params options:0 error:nil];
+        if (json.length) {
+            [request setHTTPBody:json];
+            [request setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+            [request setValue:[NSString stringWithFormat:@"%lu", (unsigned long)json.length] forHTTPHeaderField:@"Content-Length"];
+        }
+    } @catch (NSException *e) {}
+}
+
+static id DYMMarsJSONURLRequestFull(id self, SEL _cmd, id url, id headerField, id params, id method, id block, id common) {
+    id request = nil;
+    if (sDYMMarsJSONOrigFullIMP) {
+        request = ((id (*)(id, SEL, id, id, id, id, id, id))sDYMMarsJSONOrigFullIMP)(self, _cmd, url, headerField, params, method, block, common);
+    }
+    DYMMarsJSONizeRequest(request, params, method);
+    return request;
+}
+
+static id DYMMarsJSONURLRequestShort(id self, SEL _cmd, id url, id params, id method, id block, id common) {
+    id request = nil;
+    if (sDYMMarsJSONOrigShortIMP) {
+        request = ((id (*)(id, SEL, id, id, id, id, id))sDYMMarsJSONOrigShortIMP)(self, _cmd, url, params, method, block, common);
+    }
+    DYMMarsJSONizeRequest(request, params, method);
+    return request;
+}
+
+static Class DYMMarsJSONSerializerClass(void) {
+    static Class cached = Nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        Class base = NSClassFromString(@"TTHTTPRequestSerializerBase");
+
+        // 1) 先在运行时找现成的 JSON 序列化器（TTHTTPRequestSerializerBase 的子类，名字带 JSON）
+        if (base) {
+            unsigned int count = 0;
+            Class *classes = objc_copyClassList(&count);
+            for (unsigned int i = 0; i < count; i++) {
+                Class cls = classes[i];
+                NSString *name = NSStringFromClass(cls);
+                if (![name.lowercaseString containsString:@"json"]) continue;
+                if (![name containsString:@"Serializer"] && ![name containsString:@"Serialiser"]) continue;
+                Class s = class_getSuperclass(cls);
+                while (s) {
+                    if (s == base) { cached = cls; break; }
+                    s = class_getSuperclass(s);
+                }
+                if (cached) break;
+            }
+            free(classes);
+        }
+
+        // 2) 没有就动态生成一个子类，把 body 换成 JSON
+        if (!cached && base) {
+            Class sub = objc_allocateClassPair(base, "DYMMarsJSONRequestSerializer", 0);
+            if (sub) {
+                SEL full = @selector(URLRequestWithURL:headerField:params:method:constructingBodyBlock:commonParams:);
+                Method mf = class_getInstanceMethod(base, full);
+                if (mf) {
+                    sDYMMarsJSONOrigFullIMP = method_getImplementation(mf);
+                    class_addMethod(sub, full, (IMP)DYMMarsJSONURLRequestFull, method_getTypeEncoding(mf));
+                }
+                SEL shortSel = @selector(URLRequestWithURL:params:method:constructingBodyBlock:commonParams:);
+                Method ms = class_getInstanceMethod(base, shortSel);
+                if (ms) {
+                    sDYMMarsJSONOrigShortIMP = method_getImplementation(ms);
+                    class_addMethod(sub, shortSel, (IMP)DYMMarsJSONURLRequestShort, method_getTypeEncoding(ms));
+                }
+                objc_registerClassPair(sub);
+                cached = sub;
+            }
+        }
+    });
+    return cached;
+}
+
+#pragma mark - 实现
+
 @implementation DYMMarsNetwork
 
 + (BOOL)isAvailable {
@@ -160,9 +266,66 @@ static Class DYMMarsSerializerClass(id manager, NSString *propertyName) {
 + (NSString *)backendDescription {
     id manager = DYMMarsFetchManager();
     if (!manager) return @"(不可用：未找到 TTNetworkManager)";
-    SEL sel = DYMMarsBestSelector(manager);
+    SEL sel = DYMMarsBestSelector(manager, NO);
     return [NSString stringWithFormat:@"%@ %@", NSStringFromClass([manager class]),
             sel ? NSStringFromSelector(sel) : @"(无可用请求方法)"];
+}
+
++ (NSString *)jsonSerializerName {
+    Class cls = DYMMarsJSONSerializerClass();
+    return cls ? NSStringFromClass(cls) : @"(无)";
+}
+
+static SEL DYMMarsSyncJSONSelector(id manager) {
+    SEL sel = @selector(synchronizedRequstForURL:method:headerField:jsonObjParams:needCommonParams:needResponse:needEncrypt:);
+    if ([manager respondsToSelector:sel]) return sel;
+    return NULL;
+}
+
+// 返回 YES 表示走了同步路径（completion 一定会被调用一次）
++ (BOOL)sendSyncJSON:(id)manager
+                 url:(NSString *)url
+               params:(NSDictionary *)params
+              headers:(NSDictionary *)headers
+              timeout:(NSTimeInterval)timeout
+           completion:(void (^)(NSError *, id))completion {
+    SEL sel = DYMMarsSyncJSONSelector(manager);
+    if (!sel) return NO;
+
+    __block BOOL done = NO;
+    id guard = [NSObject new];
+    void (^finish)(NSError *, id) = ^(NSError *error, id json) {
+        @synchronized (guard) {
+            if (done) return;
+            done = YES;
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{ completion(error, json); });
+    };
+
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        id result = nil;
+        NSException *thrown = nil;
+        @try {
+            result = ((id (*)(id, SEL, id, id, id, id, BOOL, BOOL, BOOL))objc_msgSend)(
+                manager, sel, url, @"POST", headers ?: @{}, params ?: @{}, YES, YES, NO);
+        } @catch (NSException *e) { thrown = e; }
+        if (thrown) { finish(DYMMarsError(-6, thrown.reason ?: @"同步请求异常"), nil); return; }
+        id json = DYMMarsNormalizeJSON(result);
+        if (!json && result) {
+            @try {
+                json = [result valueForKey:@"result"];
+                if (!json) json = [result valueForKey:@"data"];
+                json = DYMMarsNormalizeJSON(json);
+            } @catch (NSException *e) {}
+        }
+        finish(nil, json ?: result);
+    });
+
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(MAX(timeout, 1.0) * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        finish(DYMMarsError(-5, @"请求超时"), nil);
+    });
+    return YES;
 }
 
 + (void)requestJSONWithURL:(NSString *)url
@@ -178,12 +341,26 @@ static Class DYMMarsSerializerClass(id manager, NSString *propertyName) {
         });
         return;
     }
-    SEL sel = DYMMarsBestSelector(manager);
+
+    BOOL isPost = [method.uppercaseString isEqualToString:@"POST"];
+    NSDictionary *header = isPost ? @{ @"Content-Type": @"application/json" } : @{};
+    NSDictionary *body = params ?: @{};
+
+    SEL sel = DYMMarsBestSelector(manager, isPost);
     if (!sel) {
         dispatch_async(dispatch_get_main_queue(), ^{
             completion(DYMMarsError(-2, @"没有可用的 requestForJSON 方法"), nil);
         });
         return;
+    }
+
+    NSString *selectorName = NSStringFromSelector(sel);
+
+    // POST 且方法不带 requestSerializer 参数：优先走 jsonObjParams 同步接口（JSON body）
+    if (isPost && ![selectorName containsString:@"requestSerializer:"]) {
+        if ([self sendSyncJSON:manager url:url params:body headers:header timeout:timeout completion:completion]) {
+            return;
+        }
     }
 
     NSMethodSignature *sig = [manager methodSignatureForSelector:sel];
@@ -216,18 +393,16 @@ static Class DYMMarsSerializerClass(id manager, NSString *propertyName) {
         finish(nil, json ?: raw);
     };
 
-    NSDictionary *header = [method.uppercaseString isEqualToString:@"POST"]
-        ? @{ @"Content-Type": @"application/json" }
-        : @{};
-    NSDictionary *body = params ?: @{};
-    Class requestSerializer = DYMMarsSerializerClass(manager, @"defaultRequestSerializerClass");
+    Class requestSerializer = nil;
+    if (isPost) requestSerializer = DYMMarsJSONSerializerClass();
+    if (!requestSerializer) requestSerializer = DYMMarsSerializerClass(manager, @"defaultRequestSerializerClass");
     Class responseSerializer = DYMMarsSerializerClass(manager, @"defaultJSONResponseSerializerClass");
 
     NSInvocation *inv = [NSInvocation invocationWithMethodSignature:sig];
     inv.target = manager;
     inv.selector = sel;
 
-    NSArray<NSString *> *parts = [NSStringFromSelector(sel) componentsSeparatedByString:@":"];
+    NSArray<NSString *> *parts = [selectorName componentsSeparatedByString:@":"];
     for (NSUInteger k = 0; k + 1 < parts.count; k++) {
         NSString *keyword = parts[k];
         NSUInteger index = k + 2;
