@@ -19,6 +19,9 @@ NS_ASSUME_NONNULL_BEGIN
 /// 当前识别到的网络后端（类名 + 方法），调试用。
 + (NSString *)backendDescription;
 
+/// 当前识别到的 JSON 请求序列化器类名（POST 用），调试用。
++ (NSString *)jsonSerializerName;
+
 @end
 
 NS_ASSUME_NONNULL_END
