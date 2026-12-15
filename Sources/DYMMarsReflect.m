@@ -1,5 +1,6 @@
 #import "DYMMarsReflect.h"
 #import <objc/runtime.h>
+#import <objc/message.h>
 #import <string.h>
 
 // 读 ivar 里的整型（支持常见的整型编码）。失败返回 0。
