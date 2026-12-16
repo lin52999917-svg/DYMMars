@@ -45,7 +45,13 @@ static NSInteger DYMMarsStatusCode(id json, BOOL allowMissing) {
     id sc = root[@"status_code"];
     NSDictionary *data = [root[@"data"] isKindOfClass:NSDictionary.class] ? root[@"data"] : nil;
     if (!sc || sc == (id)[NSNull null]) sc = data[@"status_code"];
-    if (sc && sc != (id)[NSNull null]) return [sc integerValue];
+    if (sc && sc != (id)[NSNull null]) {
+        NSInteger code = [sc integerValue];
+        if (code != 0) return code;
+        // status_code=0 仍需确认任务列表数组存在，避免空对象被误判成“无任务”。
+        if (allowMissing && DYMMarsTaskListFromResponse(root)) return 0;
+        return allowMissing ? -998 : 0;
+    }
 
     // 某些版本把通用状态放在 BaseResp.StatusCode。
     NSDictionary *baseResp = [root[@"BaseResp"] isKindOfClass:NSDictionary.class] ? root[@"BaseResp"] : nil;
