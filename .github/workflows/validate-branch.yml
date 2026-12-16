@@ -1,0 +1,43 @@
+name: validate-branch-build
+
+on:
+  push:
+    branches:
+      - codex/hardening-account-and-claim-flow
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Prepare Theos
+        uses: huami1314/theos-action@main
+
+      - name: Setup GNU Make
+        run: echo "$(brew --prefix)/opt/make/libexec/gnubin" >> "$GITHUB_PATH"
+
+      - name: Build default package (fail on errors)
+        run: make clean package FINALPACKAGE=1 -j"$(sysctl -n hw.ncpu)"
+
+      - name: Verify build outputs
+        run: |
+          test -n "$(find .theos -name 'DYMMars.dylib' -type f -print -quit)"
+          test -n "$(find packages -name '*.deb' -type f -print -quit)"
+
+      - name: Upload build artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: DYMMars-validation-${{ github.sha }}
+          path: |
+            .theos/**/*.dylib
+            packages/*.deb
+          if-no-files-found: warn
