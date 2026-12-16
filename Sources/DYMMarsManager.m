@@ -662,6 +662,15 @@ void DYMLogMessage(NSString *format, ...) {
                      index:(NSUInteger)index
                     manual:(BOOL)manual
                 completion:(void (^)(NSString *))completion {
+    if ([self accountChangedDuringRun]) {
+        NSString *result = @"已中止：运行期间账号切换或当前账号暂不可用";
+        _running = NO;
+        _runAccount = nil;
+        [self recordResult:result manual:manual answered:NO];
+        [self refreshStateAndNotify];
+        if (completion) completion(result);
+        return;
+    }
     void (^next)(void) = ^{
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{
