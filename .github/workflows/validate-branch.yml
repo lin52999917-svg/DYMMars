@@ -1,6 +1,7 @@
 name: validate-branch-build
 
 on:
+  workflow_dispatch:
   push:
     branches:
       - codex/hardening-account-and-claim-flow
