@@ -28,6 +28,12 @@ FOUNDATION_EXPORT void DYMLogMessage(NSString *format, ...) NS_FORMAT_FUNCTION(1
 - (NSUInteger)cachedConversationCount;
 - (NSString *)backendDescription;
 
+/// 清空运行日志。
+- (void)clearLogs;
+
+/// 生成一份可直接复制给开发者排查用的诊断文本。
+- (NSString *)diagnosticsText;
+
 /// 由 Tweak.xm 的 hook 调用：注册会话管理器 / 会话对象。
 - (void)registerConversationManager:(id)manager root:(id)root;
 - (void)registerConversation:(id)conversation root:(id)root identifier:(nullable id)identifier;
