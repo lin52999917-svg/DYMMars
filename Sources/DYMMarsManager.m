@@ -110,6 +110,43 @@ static NSArray * DYMMarsCandidatesFromTasks(id json) {
     return out;
 }
 
+// 仅记录任务接口响应的结构，不记录任何字段值、账号标识或凭据；每轮最多记录前两次。
+static NSUInteger sDYMMarsTaskShapeLogCount = 0;
+static void DYMMarsLogTaskResponseShape(id json) {
+    @synchronized ([DYMMarsManager class]) {
+        if (sDYMMarsTaskShapeLogCount >= 2) return;
+        sDYMMarsTaskShapeLogCount++;
+    }
+    if (!json) {
+        DYMLogMessage(@"任务接口诊断：响应对象为空");
+        return;
+    }
+    DYMLogMessage(@"任务接口诊断：响应类型=%@", NSStringFromClass([json class]));
+    if (![json isKindOfClass:NSDictionary.class]) {
+        if ([json isKindOfClass:NSArray.class]) DYMLogMessage(@"任务接口诊断：顶层数组数量=%lu", (unsigned long)[(NSArray *)json count]);
+        return;
+    }
+    NSDictionary *root = (NSDictionary *)json;
+    NSArray *keys = [[root allKeys] sortedArrayUsingComparator:^NSComparisonResult(id a, id b) {
+        return [[a description] compare:[b description]];
+    }];
+    DYMLogMessage(@"任务接口诊断：顶层字段=%@", [keys componentsJoinedByString:@","]);
+    for (NSString *key in @[@"data", @"result", @"response", @"body", @"BaseResp"]) {
+        id value = root[key];
+        if (!value || value == (id)[NSNull null]) continue;
+        if ([value isKindOfClass:NSDictionary.class]) {
+            NSArray *nestedKeys = [[(NSDictionary *)value allKeys] sortedArrayUsingComparator:^NSComparisonResult(id a, id b) {
+                return [[a description] compare:[b description]];
+            }];
+            DYMLogMessage(@"任务接口诊断：%@ 类型=字典，字段=%@", key, [nestedKeys componentsJoinedByString:@","]);
+        } else if ([value isKindOfClass:NSArray.class]) {
+            DYMLogMessage(@"任务接口诊断：%@ 类型=数组，数量=%lu", key, (unsigned long)[(NSArray *)value count]);
+        } else {
+            DYMLogMessage(@"任务接口诊断：%@ 类型=%@", key, NSStringFromClass([value class]));
+        }
+    }
+}
+
 #pragma mark - Manager
 
 @interface DYMMarsManager () {
@@ -645,6 +682,7 @@ void DYMLogMessage(NSString *format, ...) {
                 next();
                 return;
             }
+            DYMMarsLogTaskResponseShape(json);
             NSInteger status = DYMMarsStatusCode(json, YES);
             if (status != 0) {
                 [self bumpStat:stats key:@"unavailable"];
