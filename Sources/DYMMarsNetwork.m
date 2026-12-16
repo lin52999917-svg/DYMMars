@@ -373,11 +373,14 @@ static SEL DYMMarsSyncJSONSelector(id manager) {
 
     __block BOOL done = NO;
     id guard = [NSObject new];
+    // 保活：请求完成前把回调块攥在手里，防止底层网络栈没 retain 回调时提前释放
+    __block id keepAlive = nil;
     void (^finish)(NSError *, id) = ^(NSError *error, id json) {
         @synchronized (guard) {
             if (done) return;
             done = YES;
         }
+        keepAlive = nil;
         dispatch_async(dispatch_get_main_queue(), ^{ completion(error, json); });
     };
 
@@ -392,6 +395,7 @@ static SEL DYMMarsSyncJSONSelector(id manager) {
         id json = DYMMarsNormalizeJSON(raw);
         finish(nil, json ?: raw);
     };
+    keepAlive = @[ callback, callbackWithResponse ];
 
     Class requestSerializer = nil;
     if (isPost) requestSerializer = DYMMarsJSONSerializerClass();
