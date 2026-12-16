@@ -88,6 +88,9 @@
 
 // ============ 设置页入口（兜底：如果 section 注入失败，在设置页放一个悬浮 🔥 按钮） ============
 
+@interface AWESettingBaseViewController : UIViewController
+@end
+
 %group DYMMarsSettingsFallbackHooks
 
 %hook AWESettingBaseViewController
