@@ -22,9 +22,10 @@
 
 注入完成后：
 
-1. 打开抖音 → **设置 → 火星助手**。
+1. 打开抖音 → **设置 → 火星助手**（如果设置页里没有入口，设置页右下角会有一个 🔥 悬浮按钮兜底）。
 2. 先打开一次抖音「消息」页（让插件记录会话短 id），回到火星助手页点「立即领取火星」验证。
 3. 打开「每天自动领取」，设置时间。
+4. 有问题就点设置页里的「复制诊断信息」，把内容发给开发者，一眼定位。
 
 ## 构建
 
@@ -48,13 +49,14 @@ dylib 在 `.theos/obj/…/DYMMars.dylib`；deb 在 `packages/`。也可直接用
   ├─ hook TIMXOConversation 各工厂方法 → 反射提取 {cid, shortId, type} 并缓存
   │
   ├─ 设置页 hook AWESettingsViewModel.sectionDataArray → 插入「火星助手」入口
+  ├─ （兜底）AWESettingBaseViewController → 悬浮 🔥 按钮
   └─ 定时器(30s) + 前台通知 → 到点且今天没领过 → 跑一轮：
        1. AWEIMUserDBManager 取好友（有火花字段就只挑火花>0 的）
        2. manager.conversationIDFor1to1ChatWithOtherUserID:inbox: 找会话 id
-       3. TIMXOConversation 工厂拿 conversation_short_id（拿不到就查缓存）
+       3. TIMXOConversation 工厂拿 conversation_short_id（conversation 前缀优先，拿不到查缓存）
        4. GET flame_achieve → 递归解析 new_task_list/sub_tasks：
           task_status==2 && reward.reward_type=="spark" && button_config.interaction.type==4
-       5. POST pet/task/reward 领取；成功后重读任务列表继续，直到没有可领的
+       5. POST pet/task/reward 领取（JSON 请求体，运行时找/生成 JSON 序列化器）；成功后重读任务列表继续
 ```
 
 ## 限制与说明
@@ -67,15 +69,21 @@ dylib 在 `.theos/obj/…/DYMMars.dylib`；deb 在 `packages/`。也可直接用
 - **风控**：批量自动化有账号风控/限流风险，只建议自己的主账号小规模使用，频率极低（每天每会话 1 次）。
 - 仅供学习交流，请遵守平台规则，风险自负。
 
+## 更新记录
+
+- **1.0.2**：短 id 提取改为「conversation 前缀优先」两遍扫描（防误取用户短号）；领取接口缺 `status_code` 不再误判成功；运行中切号自动中止；回调块保活；设置页增加「复制诊断信息」、运行转圈、日志页自动刷新/复制；设置入口注入失败时在设置页自动放一个 🔥 悬浮按钮兜底。
+- **1.0.1**：修复「参数不合法」——POST 领取请求改为 JSON 请求体（运行时发现/动态生成 JSON 序列化器）；被拒时记录服务器返回的完整错误内容。
+- **1.0.0**：初版。
+
 ## 文件
 
 ```
 Makefile
 control                  # deb 元数据
 DYMMars.plist            # 注入过滤器（com.ss.iphone.ugc.Aweme）
-Tweak.xm                 # Logos hook（IM 捕获 + 设置入口）
+Tweak.xm                 # Logos hook（IM 捕获 + 设置入口 + 兜底按钮）
 Sources/DYMMarsManager.m # 调度、目标收集、领取流程
-Sources/DYMMarsNetwork.m # TTNetworkManager 动态调用封装
+Sources/DYMMarsNetwork.m # TTNetworkManager 动态调用封装 + JSON 序列化器
 Sources/DYMMarsReflect.m # KVC + ivar 反射工具
 Sources/DYMMarsSettingsViewController.m # 设置页
 .github/workflows/build.yml
