@@ -294,6 +294,15 @@ static long long DYMFindShortId(id obj, NSInteger depth, NSMutableSet *visited, 
     if (hasFlame) *hasFlame = NO;
     if (!row) return 0;
 
+    // 火花布尔字段与天数字段独立读取；不能因先读到 days 就跳过 hasFlame。
+    for (NSString *k in @[ @"hasFlame", @"isFlameFriend" ]) {
+        id v = [self valueFromObject:row forKey:k];
+        if (v && v != (id)[NSNull null]) {
+            if (hasFlame) *hasFlame = [v boolValue];
+            break;
+        }
+    }
+
     id streakInfo = [self valueFromObject:row forKey:@"streakInfo"];
     if (!streakInfo) streakInfo = [self valueFromObject:row forKey:@"flameInfo"];
 
@@ -313,14 +322,6 @@ static long long DYMFindShortId(id obj, NSInteger depth, NSMutableSet *visited, 
         }
     }
 
-    // hasFlame / isFlameFriend：读到了才算
-    for (NSString *k in @[ @"hasFlame", @"isFlameFriend" ]) {
-        id v = [self valueFromObject:row forKey:k];
-        if (v && v != (id)[NSNull null]) {
-            if (hasFlame) *hasFlame = [v boolValue];
-            break;
-        }
-    }
     return 0;
 }
 
