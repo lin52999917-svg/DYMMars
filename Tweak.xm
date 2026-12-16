@@ -86,6 +86,39 @@
 
 %end // group DYMMarsSettingsHooks
 
+// ============ 设置页入口（兜底：如果 section 注入失败，在设置页放一个悬浮 🔥 按钮） ============
+
+%group DYMMarsSettingsFallbackHooks
+
+%hook AWESettingBaseViewController
+- (void)viewDidAppear:(BOOL)animated {
+    %orig;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (DYMMarsSettingsEntryInstalled()) return;
+        UIView *root = self.view;
+        if (!root || [root viewWithTag:232324]) return;
+        UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
+        button.tag = 232324;
+        button.frame = CGRectMake(0, 0, 52, 52);
+        button.center = CGPointMake(CGRectGetWidth(root.bounds) - 44, CGRectGetHeight(root.bounds) - 150);
+        button.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleTopMargin;
+        button.layer.cornerRadius = 26;
+        button.clipsToBounds = YES;
+        button.backgroundColor = [UIColor systemOrangeColor];
+        [button setTitle:@"🔥" forState:UIControlStateNormal];
+        button.titleLabel.font = [UIFont systemFontOfSize:24];
+        [button addTarget:self action:@selector(dymMarsOpenSettings) forControlEvents:UIControlEventTouchUpInside];
+        [root addSubview:button];
+    });
+}
+%new
+- (void)dymMarsOpenSettings {
+    DYMMarsShowSettings();
+}
+%end
+
+%end // group DYMMarsSettingsFallbackHooks
+
 // ============ 构造器 ============
 
 %ctor {
@@ -105,6 +138,13 @@
         if (objc_getClass("AWESettingsViewModel")) {
             %init(DYMMarsSettingsHooks);
         }
+        if (objc_getClass("AWESettingBaseViewController")) {
+            %init(DYMMarsSettingsFallbackHooks);
+        }
+        DYMLogMessage(@"hook 就绪：manager=%d conv=%d settings=%d fallback=%d",
+                      mgrClass != nil, convClass != nil,
+                      objc_getClass("AWESettingsViewModel") != nil,
+                      objc_getClass("AWESettingBaseViewController") != nil);
         dispatch_async(dispatch_get_main_queue(), ^{
             [[DYMMarsManager shared] start];
         });
