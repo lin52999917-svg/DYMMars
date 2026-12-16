@@ -442,8 +442,8 @@ void DYMLogMessage(NSString *format, ...) {
             }
         }
 
-        // 好友库（有火花优先，没有火花字段就不过滤）
-        BOOL sawStreak = NO;
+        // 好友库（先统一判断字段是否存在，再决定是否过滤，避免遍历顺序影响结果）
+        BOOL hasAnyStreakField = NO;
         NSMutableArray<NSDictionary *> *friendRows = [NSMutableArray array];
         id db = [self contactDatabase];
         @try {
@@ -457,14 +457,20 @@ void DYMLogMessage(NSString *format, ...) {
             DYMLogMessage(@"读取好友列表失败：%@", e.reason);
         }
 
-        for (NSUInteger i = 0; i < friendRows.count && i < 1500; i++) {
+        NSUInteger friendLimit = MIN(friendRows.count, (NSUInteger)1500);
+        for (NSUInteger i = 0; i < friendLimit; i++) {
+            BOOL found = NO, hasFlame = NO;
+            [DYMMarsReflect streakDaysFromRow:friendRows[i] found:&found hasFlame:&hasFlame];
+            if (found) { hasAnyStreakField = YES; break; }
+        }
+
+        for (NSUInteger i = 0; i < friendLimit; i++) {
             id row = friendRows[i];
             NSString *uid = [DYMMarsReflect uidFromRow:row];
             if (!uid.length || uid.longLongValue <= 0 || [uid isEqualToString:account]) continue;
             BOOL found = NO, hasFlame = NO;
             long long days = [DYMMarsReflect streakDaysFromRow:row found:&found hasFlame:&hasFlame];
-            if (found) sawStreak = YES;
-            if (sawStreak && days <= 0 && !hasFlame) continue;
+            if (hasAnyStreakField && found && days <= 0 && !hasFlame) continue;
 
             NSString *cid = [self conversationIDForPeer:uid.longLongValue];
             if (!cid.length) {
@@ -519,8 +525,16 @@ void DYMLogMessage(NSString *format, ...) {
         if (completion) completion(_lastResult ?: @"正在运行中");
         return;
     }
+    NSString *account = [self currentAccountID];
+    if (!account.length) {
+        NSString *result = @"无法确认当前账号，已取消本轮领取";
+        [self recordResult:result manual:manual answered:NO];
+        [self refreshStateAndNotify];
+        if (completion) completion(result);
+        return;
+    }
     _running = YES;
-    _runAccount = [self currentAccountID];
+    _runAccount = account;
     [self refreshStateAndNotify];
     DYMLogMessage(@"%@领取开始", manual ? @"手动" : @"自动");
     [self collectTargetsWithCompletion:^(NSArray<NSDictionary *> *targets, NSString *error) {
@@ -540,9 +554,10 @@ void DYMLogMessage(NSString *format, ...) {
 
 // 运行中切号保护：账号变了就中止本轮（防止把别的账号的会话/奖励搅在一起）。
 - (BOOL)accountChangedDuringRun {
-    if (!_runAccount.length) return NO;
+    // 无法读取当前账号也必须中止；不能把“未知”当作“未切号”。
+    if (!_runAccount.length) return YES;
     NSString *now = [self currentAccountID];
-    return now.length && ![now isEqualToString:_runAccount];
+    return !now.length || ![now isEqualToString:_runAccount];
 }
 
 - (NSMutableDictionary *)newStats {
@@ -572,7 +587,10 @@ void DYMLogMessage(NSString *format, ...) {
         NSString *result = [self summaryFromStats:stats];
         _running = NO;
         _runAccount = nil;
-        [self recordResult:result manual:manual answered:[stats[@"answered"] integerValue] > 0];
+        BOOL fullyScanned = [stats[@"scanned"] integerValue] > 0 &&
+                            [stats[@"failed"] integerValue] == 0 &&
+                            [stats[@"unavailable"] integerValue] == 0;
+        [self recordResult:result manual:manual answered:fullyScanned];
         [self refreshStateAndNotify];
         if (completion) completion(result);
         return;
@@ -695,6 +713,9 @@ void DYMLogMessage(NSString *format, ...) {
                     NSArray *remaining = @[];
                     if (!err2 && DYMMarsStatusCode(json2, YES) == 0) {
                         remaining = DYMMarsCandidatesFromTasks(json2);
+                    } else {
+                        [self bumpStat:stats key:@"unavailable"];
+                        DYMLogMessage(@"领取后重新读取任务列表失败：%@", err2.localizedDescription ?: @"接口状态异常");
                     }
                     [self claimLoopForTarget:target
                                   candidates:remaining
