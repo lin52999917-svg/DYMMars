@@ -29,18 +29,37 @@ static const NSUInteger kMaxTargets = 300;
 
 #pragma mark - 任务解析（纯函数）
 
+static NSArray *DYMMarsTaskListFromResponse(id json) {
+    NSDictionary *root = [json isKindOfClass:NSDictionary.class] ? (NSDictionary *)json : nil;
+    if (!root) return nil;
+    id list = root[@"new_task_list"];
+    if ([list isKindOfClass:NSArray.class]) return list;
+    NSDictionary *data = [root[@"data"] isKindOfClass:NSDictionary.class] ? root[@"data"] : nil;
+    list = data[@"new_task_list"];
+    return [list isKindOfClass:NSArray.class] ? list : nil;
+}
+
 static NSInteger DYMMarsStatusCode(id json, BOOL allowMissing) {
     NSDictionary *root = [json isKindOfClass:NSDictionary.class] ? (NSDictionary *)json : nil;
     if (!root) return -999;
     id sc = root[@"status_code"];
-    if (!sc || sc == (id)[NSNull null]) {
-        NSDictionary *data = [root[@"data"] isKindOfClass:NSDictionary.class] ? root[@"data"] : nil;
-        sc = data[@"status_code"];
-    }
+    NSDictionary *data = [root[@"data"] isKindOfClass:NSDictionary.class] ? root[@"data"] : nil;
+    if (!sc || sc == (id)[NSNull null]) sc = data[@"status_code"];
     if (sc && sc != (id)[NSNull null]) return [sc integerValue];
-    // 只有「任务列表」接口在没带 status_code 时可用 new_task_list 判定成功；
-    // 领取接口缺 status_code 一律按失败处理（status_msg 不能当成功）。
-    if (allowMissing && root[@"new_task_list"]) return 0;
+
+    // 某些版本把通用状态放在 BaseResp.StatusCode。
+    NSDictionary *baseResp = [root[@"BaseResp"] isKindOfClass:NSDictionary.class] ? root[@"BaseResp"] : nil;
+    id baseCode = baseResp[@"StatusCode"];
+    if (baseCode && baseCode != (id)[NSNull null]) {
+        NSInteger code = [baseCode integerValue];
+        if (code != 0) return code;
+        // BaseResp=0 只表示通用层成功；必须同时拿到任务数组才算任务接口有效。
+        if (allowMissing && DYMMarsTaskListFromResponse(root)) return 0;
+        return -998; // 通用层成功，但业务任务列表缺失/结构不符
+    }
+
+    // 仅任务列表接口允许缺少 status_code，且必须实际存在数组。
+    if (allowMissing && DYMMarsTaskListFromResponse(root)) return 0;
     return -999;
 }
 
@@ -78,16 +97,10 @@ static void DYMMarsCollectTasks(NSArray *nodes, NSMutableArray *out, NSMutableSe
 }
 
 static NSArray * DYMMarsCandidatesFromTasks(id json) {
-    NSDictionary *root = [json isKindOfClass:NSDictionary.class] ? (NSDictionary *)json : nil;
-    if (!root) return @[];
-    id list = root[@"new_task_list"];
-    if (![list isKindOfClass:NSArray.class]) {
-        NSDictionary *data = [root[@"data"] isKindOfClass:NSDictionary.class] ? root[@"data"] : nil;
-        list = data[@"new_task_list"];
-    }
-    if (![list isKindOfClass:NSArray.class]) return @[];
+    NSArray *list = DYMMarsTaskListFromResponse(json);
+    if (!list) return @[];
     NSMutableArray *out = [NSMutableArray array];
-    DYMMarsCollectTasks((NSArray *)list, out, [NSMutableSet set], 0);
+    DYMMarsCollectTasks(list, out, [NSMutableSet set], 0);
     return out;
 }
 
@@ -629,8 +642,13 @@ void DYMLogMessage(NSString *format, ...) {
             NSInteger status = DYMMarsStatusCode(json, YES);
             if (status != 0) {
                 [self bumpStat:stats key:@"unavailable"];
-                DYMLogMessage(@"任务列表被拒绝（shortId=%@ status=%ld）body=%@",
-                              [target[@"shortId"] description], (long)status, [self shortJSON:json]);
+                if (status == -998) {
+                    DYMLogMessage(@"任务列表响应结构异常（BaseResp.StatusCode=0，但缺少 new_task_list 数组；shortId=%@），本会话暂不判定为无任务",
+                                  [target[@"shortId"] description]);
+                } else {
+                    DYMLogMessage(@"任务列表被拒绝/无法识别（shortId=%@ status=%ld）body=%@",
+                                  [target[@"shortId"] description], (long)status, [self shortJSON:json]);
+                }
                 next();
                 return;
             }
