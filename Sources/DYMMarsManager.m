@@ -29,7 +29,7 @@ static const NSUInteger kMaxTargets = 300;
 
 #pragma mark - 任务解析（纯函数）
 
-static NSInteger DYMMarsStatusCode(id json) {
+static NSInteger DYMMarsStatusCode(id json, BOOL allowMissing) {
     NSDictionary *root = [json isKindOfClass:NSDictionary.class] ? (NSDictionary *)json : nil;
     if (!root) return -999;
     id sc = root[@"status_code"];
@@ -38,7 +38,9 @@ static NSInteger DYMMarsStatusCode(id json) {
         sc = data[@"status_code"];
     }
     if (sc && sc != (id)[NSNull null]) return [sc integerValue];
-    if (root[@"new_task_list"] || root[@"status_msg"]) return 0;
+    // 只有「任务列表」接口在没带 status_code 时可用 new_task_list 判定成功；
+    // 领取接口缺 status_code 一律按失败处理（status_msg 不能当成功）。
+    if (allowMissing && root[@"new_task_list"]) return 0;
     return -999;
 }
 
@@ -107,6 +109,7 @@ static NSArray * DYMMarsCandidatesFromTasks(id json) {
     NSString *_lastResult;
     NSString *_lastRunAtText;
     NSDate *_lastAutoAttempt;
+    NSString *_runAccount;   // 本轮领取开始时锁定的账号，运行中切号会中止
 }
 @end
 
@@ -286,6 +289,9 @@ void DYMLogMessage(NSString *format, ...) {
     @synchronized (self) {
         NSDictionary *old = _conversationCache[cid];
         if (old && [old[@"shortId"] isEqualToString:shortId]) return;
+        if ([info[@"relaxed"] boolValue]) {
+            DYMLogMessage(@"短号用放宽匹配命中（%@），如领取报错优先怀疑它", cid);
+        }
         NSMutableDictionary *entry = [info mutableCopy];
         if (![entry[@"uid"] length]) {
             NSString *uid = [self peerUIDFromConversationID:cid];
@@ -369,7 +375,7 @@ void DYMLogMessage(NSString *format, ...) {
 - (id)fetchFriendRows:(id)db {
     if ([db respondsToSelector:@selector(fetchFriendUsersWithLimits:readScene:)]) {
         @try {
-            return ((id (*)(id, SEL, long long, long long))objc_msgSend)(db, @selector(fetchFriendUsersWithLimits:readScene:), 10000LL, 0LL);
+            return ((id (*)(id, SEL, long long, long long))objc_msgSend)(db, @selector(fetchFriendUsersWithLimits:readScene:), 5000LL, 0LL);
         } @catch (NSException *e) {}
     }
     if ([db respondsToSelector:@selector(localContactListWithReadScene:)]) {
@@ -451,7 +457,8 @@ void DYMLogMessage(NSString *format, ...) {
             DYMLogMessage(@"读取好友列表失败：%@", e.reason);
         }
 
-        for (id row in friendRows) {
+        for (NSUInteger i = 0; i < friendRows.count && i < 1500; i++) {
+            id row = friendRows[i];
             NSString *uid = [DYMMarsReflect uidFromRow:row];
             if (!uid.length || uid.longLongValue <= 0 || [uid isEqualToString:account]) continue;
             BOOL found = NO, hasFlame = NO;
@@ -513,11 +520,13 @@ void DYMLogMessage(NSString *format, ...) {
         return;
     }
     _running = YES;
+    _runAccount = [self currentAccountID];
     [self refreshStateAndNotify];
     DYMLogMessage(@"%@领取开始", manual ? @"手动" : @"自动");
     [self collectTargetsWithCompletion:^(NSArray<NSDictionary *> *targets, NSString *error) {
         if (error) {
             _running = NO;
+            _runAccount = nil;
             NSString *result = [NSString stringWithFormat:@"%@：%@", manual ? @"手动" : @"自动", error];
             [self recordResult:result manual:manual answered:NO];
             [self refreshStateAndNotify];
@@ -527,6 +536,13 @@ void DYMLogMessage(NSString *format, ...) {
         NSMutableDictionary *stats = [self newStats];
         [self processTargets:targets index:0 stats:stats manual:manual completion:completion];
     }];
+}
+
+// 运行中切号保护：账号变了就中止本轮（防止把别的账号的会话/奖励搅在一起）。
+- (BOOL)accountChangedDuringRun {
+    if (!_runAccount.length) return NO;
+    NSString *now = [self currentAccountID];
+    return now.length && ![now isEqualToString:_runAccount];
 }
 
 - (NSMutableDictionary *)newStats {
@@ -543,9 +559,19 @@ void DYMLogMessage(NSString *format, ...) {
                  stats:(NSMutableDictionary *)stats
                 manual:(BOOL)manual
             completion:(void (^)(NSString *))completion {
+    if ([self accountChangedDuringRun]) {
+        NSString *result = @"已中止：运行期间账号切换了";
+        _running = NO;
+        _runAccount = nil;
+        [self recordResult:result manual:manual answered:NO];
+        [self refreshStateAndNotify];
+        if (completion) completion(result);
+        return;
+    }
     if (index >= targets.count) {
         NSString *result = [self summaryFromStats:stats];
         _running = NO;
+        _runAccount = nil;
         [self recordResult:result manual:manual answered:[stats[@"answered"] integerValue] > 0];
         [self refreshStateAndNotify];
         if (completion) completion(result);
@@ -582,7 +608,7 @@ void DYMLogMessage(NSString *format, ...) {
                 next();
                 return;
             }
-            NSInteger status = DYMMarsStatusCode(json);
+            NSInteger status = DYMMarsStatusCode(json, YES);
             if (status != 0) {
                 [self bumpStat:stats key:@"unavailable"];
                 DYMLogMessage(@"任务列表被拒绝（shortId=%@ status=%ld）body=%@",
@@ -646,7 +672,7 @@ void DYMLogMessage(NSString *format, ...) {
                 next();
                 return;
             }
-            NSInteger status = DYMMarsStatusCode(json);
+            NSInteger status = DYMMarsStatusCode(json, NO);
             if (status == 0) {
                 [self bumpStat:stats key:@"claimed"];
                 DYMLogMessage(@"领取成功（好友会话）");
@@ -667,7 +693,7 @@ void DYMLogMessage(NSString *format, ...) {
                                     completion:^(NSError *err2, id json2) {
                 dispatch_async(dispatch_get_main_queue(), ^{
                     NSArray *remaining = @[];
-                    if (!err2 && DYMMarsStatusCode(json2) == 0) {
+                    if (!err2 && DYMMarsStatusCode(json2, YES) == 0) {
                         remaining = DYMMarsCandidatesFromTasks(json2);
                     }
                     [self claimLoopForTarget:target
@@ -723,6 +749,43 @@ void DYMLogMessage(NSString *format, ...) {
     }
     if (!manual) _lastAutoAttempt = now;
     DYMLogMessage(@"结果：%@", result);
+}
+
+#pragma mark - 诊断
+
+- (void)clearLogs {
+    @synchronized (self) {
+        [_logs removeAllObjects];
+        [[NSUserDefaults standardUserDefaults] setObject:@[] forKey:kLogsKey];
+    }
+    [self refreshStateAndNotify];
+}
+
+- (NSString *)diagnosticsText {
+    NSMutableString *s = [NSMutableString string];
+    NSString *appVersion = [NSBundle mainBundle].infoDictionary[@"CFBundleShortVersionString"] ?: @"?";
+    [s appendFormat:@"插件版本：%@\n", @"1.0.2"];
+    [s appendFormat:@"抖音版本：%@\n", appVersion];
+    [s appendFormat:@"网络后端：%@\n", [DYMMarsNetwork backendDescription]];
+    [s appendFormat:@"JSON 序列化器：%@\n", [DYMMarsNetwork jsonSerializerName]];
+    [s appendFormat:@"自动领取：%@\n", _autoEnabled ? @"开" : @"关"];
+    [s appendFormat:@"领取时间：%02ld:%02ld\n", (long)_hour, (long)_minute];
+    [s appendFormat:@"已记录会话：%lu 个\n", (unsigned long)[self cachedConversationCount]];
+    [s appendFormat:@"当前账号：%@\n", [self currentAccountID]];
+    [s appendFormat:@"会话管理器：%@\n", _conversationManager ? NSStringFromClass([_conversationManager class]) : @"(未就绪)"];
+    Class convClass = NSClassFromString(@"TIMXOConversation");
+    if (convClass) {
+        NSString *ivars = [[DYMMarsReflect ivarNamesForClass:convClass] componentsJoinedByString:@","];
+        [s appendFormat:@"TIMXOConversation ivars:\n%@\n", ivars];
+    } else {
+        [s appendString:@"TIMXOConversation ivars:\n(类不存在)\n"];
+    }
+    [s appendFormat:@"上次结果（%@）：%@\n", _lastRunAtText ?: @"—", _lastResult ?: @"—"];
+    [s appendString:@"\n----- 运行日志 -----\n"];
+    @synchronized (self) {
+        [s appendString:[_logs componentsJoinedByString:@"\n"]];
+    }
+    return s;
 }
 
 @end
