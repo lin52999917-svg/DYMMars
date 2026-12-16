@@ -78,18 +78,83 @@ static BOOL DYMTypeIsInteger(const char *type) {
     return names;
 }
 
+#pragma mark - 短 id 提取（两遍：先 conversation 前缀，再泛化）
+
+// 直接 getter 键，按优先级排：带 conversation 语义的排前面，
+// 裸 shortId/shortID 排后面（有些模型里这是「用户短号」，误用会导致服务端 参数不合法）。
+static NSArray<NSString *> * DYMPrimaryShortKeys(void) {
+    static NSArray<NSString *> *keys;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        keys = @[ @"conversationShortID", @"conversationShortId", @"conversation_short_id",
+                  @"convShortId", @"sdkConversationShortId", @"conversationShortIDV2" ];
+    });
+    return keys;
+}
+
+static NSArray<NSString *> * DYMSecondaryShortKeys(void) {
+    static NSArray<NSString *> *keys;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        keys = @[ @"shortId", @"shortID", @"short_id", @"sdkShortId" ];
+    });
+    return keys;
+}
+
+static long long DYMReadIvarOrValue(id obj, Ivar ivar) {
+    const char *ctype = ivar_getTypeEncoding(ivar);
+    if (!ctype) return 0;
+    if (DYMTypeIsInteger(ctype)) return DYMIvarInteger(obj, ivar);
+    if (ctype[0] == '@') {
+        id value = object_getIvar(obj, ivar);
+        return [DYMMarsReflect longLongFromValue:value];
+    }
+    return 0;
+}
+
+// 在对象自己的 ivar 里找短 id。requireConversationPrefix 控制是否要求名字同时含 conversation/short。
+static long long DYMShortFromIvars(id obj, BOOL requireConversationPrefix, unsigned int *outIvarCount, Ivar **outIvars) {
+    unsigned int count = 0;
+    Ivar *ivars = class_copyIvarList([obj class], &count);
+    long long found = 0;
+    for (unsigned int i = 0; i < count; i++) {
+        const char *cname = ivar_getName(ivars[i]);
+        if (!cname) continue;
+        NSString *name = [NSString stringWithUTF8String:cname].lowercaseString;
+        if (![name containsString:@"short"]) continue;
+        if (requireConversationPrefix && ![name containsString:@"conv"]) continue;
+        long long ll = DYMReadIvarOrValue(obj, ivars[i]);
+        if (ll > 0) { found = ll; break; }
+    }
+    if (outIvarCount) *outIvarCount = count;
+    if (outIvars) *outIvars = ivars;
+    else free(ivars);
+    return found;
+}
+
 // 递归找 conversation short id（限深度、限入口，避免扫爆对象图）。
-static long long DYMFindShortId(id obj, NSInteger depth, NSMutableSet *visited) {
+static long long DYMFindShortId(id obj, NSInteger depth, NSMutableSet *visited, BOOL requireConversationPrefix) {
     if (!obj || depth > 3) return 0;
     if ([obj isKindOfClass:NSNumber.class]) return [obj longLongValue];
     if ([obj isKindOfClass:NSString.class]) return [obj longLongValue];
 
     if ([obj isKindOfClass:NSDictionary.class]) {
         NSDictionary *dict = obj;
-        for (NSString *k in @[ @"conversationShortID", @"conversation_short_id", @"conversationShortId",
-                               @"shortID", @"shortId", @"short_id" ]) {
-            long long ll = [DYMMarsReflect longLongFromValue:dict[k]];
-            if (ll > 0) return ll;
+        NSArray *keys = requireConversationPrefix ? DYMPrimaryShortKeys() : DYMSecondaryShortKeys();
+        if (requireConversationPrefix) {
+            for (NSString *k in keys) {
+                long long ll = [DYMMarsReflect longLongFromValue:dict[k]];
+                if (ll > 0) return ll;
+            }
+        } else {
+            for (NSString *k in DYMPrimaryShortKeys()) {
+                long long ll = [DYMMarsReflect longLongFromValue:dict[k]];
+                if (ll > 0) return ll;
+            }
+            for (NSString *k in keys) {
+                long long ll = [DYMMarsReflect longLongFromValue:dict[k]];
+                if (ll > 0) return ll;
+            }
         }
         return 0;
     }
@@ -97,39 +162,34 @@ static long long DYMFindShortId(id obj, NSInteger depth, NSMutableSet *visited) 
     if (visited && [visited containsObject:obj]) return 0;
     if (visited) [visited addObject:obj];
 
-    NSArray<NSString *> *directKeys = @[
-        @"conversationShortID", @"conversationShortId", @"conversation_short_id",
-        @"shortID", @"shortId", @"short_id", @"convShortId", @"sdkConversationShortId", @"sdkShortId"
-    ];
-    for (NSString *k in directKeys) {
+    // 1) 直接 getter
+    NSArray<NSString *> *direct = DYMPrimaryShortKeys();
+    for (NSString *k in direct) {
         long long ll = [DYMMarsReflect longLongFromValue:[DYMMarsReflect valueFromObject:obj forKey:k]];
         if (ll > 0) return ll;
     }
-
-    long long found = 0;
-    unsigned int count = 0;
-    Ivar *ivars = class_copyIvarList([obj class], &count);
-
-    // 1) 直接叫 short* 的 ivar
-    for (unsigned int i = 0; i < count; i++) {
-        const char *cname = ivar_getName(ivars[i]);
-        if (!cname) continue;
-        NSString *name = [NSString stringWithUTF8String:cname].lowercaseString;
-        if (![name containsString:@"short"]) continue;
-        const char *ctype = ivar_getTypeEncoding(ivars[i]);
-        if (!ctype) continue;
-        if (DYMTypeIsInteger(ctype)) {
-            long long ll = DYMIvarInteger(obj, ivars[i]);
-            if (ll > 0) { found = ll; break; }
-        } else if (ctype[0] == '@') {
-            id value = object_getIvar(obj, ivars[i]);
-            long long ll = [DYMMarsReflect longLongFromValue:value];
-            if (ll > 0) { found = ll; break; }
+    if (!requireConversationPrefix) {
+        for (NSString *k in DYMSecondaryShortKeys()) {
+            long long ll = [DYMMarsReflect longLongFromValue:[DYMMarsReflect valueFromObject:obj forKey:k]];
+            if (ll > 0) return ll;
         }
     }
-    if (found > 0) { free(ivars); return found; }
 
-    // 2) 常见嵌套 getter
+    // 2) ivar（同样分两级）
+    long long found = 0;
+    unsigned int count = 0;
+    Ivar *ivars = NULL;
+    found = DYMShortFromIvars(obj, YES, &count, &ivars);
+    if (found <= 0 && !requireConversationPrefix) {
+        if (ivars) { free(ivars); ivars = NULL; }
+        found = DYMShortFromIvars(obj, NO, &count, &ivars);
+    }
+    if (found > 0) {
+        if (ivars) free(ivars);
+        return found;
+    }
+
+    // 3) 常见嵌套 getter
     if (depth < 3) {
         NSArray<NSString *> *nestedKeys = @[
             @"pbModel", @"model", @"modelProtocol", @"coreInfo", @"core",
@@ -137,12 +197,12 @@ static long long DYMFindShortId(id obj, NSInteger depth, NSMutableSet *visited) 
         ];
         for (NSString *k in nestedKeys) {
             id child = [DYMMarsReflect valueFromObject:obj forKey:k];
-            long long ll = DYMFindShortId(child, depth + 1, visited);
+            long long ll = DYMFindShortId(child, depth + 1, visited, requireConversationPrefix);
             if (ll > 0) { free(ivars); return ll; }
         }
     }
 
-    // 3) 名字像 core/model/pb/info/setting/last 的对象 ivar，浅递归一层
+    // 4) 名字像 core/model/pb/info/setting/last 的对象 ivar，浅递归一层
     if (depth < 2) {
         for (unsigned int i = 0; i < count; i++) {
             const char *cname = ivar_getName(ivars[i]);
@@ -154,20 +214,27 @@ static long long DYMFindShortId(id obj, NSInteger depth, NSMutableSet *visited) 
                   [name containsString:@"pb"] || [name containsString:@"info"] ||
                   [name containsString:@"setting"] || [name containsString:@"last"])) continue;
             id child = object_getIvar(obj, ivars[i]);
-            long long ll = DYMFindShortId(child, depth + 1, visited);
+            long long ll = DYMFindShortId(child, depth + 1, visited, requireConversationPrefix);
             if (ll > 0) { free(ivars); return ll; }
         }
     }
 
-    free(ivars);
+    if (ivars) free(ivars);
     return 0;
 }
 
 + (NSDictionary *)conversationInfo:(id)conversation hintIdentifier:(NSString *)hint {
     if (!conversation) return nil;
 
+    // 第一遍只认 conversation 前缀；没有才放宽（并注明来源，方便日志排查）
     NSMutableSet *visited = [NSMutableSet set];
-    long long shortId = DYMFindShortId(conversation, 0, visited);
+    long long shortId = DYMFindShortId(conversation, 0, visited, YES);
+    BOOL relaxed = NO;
+    if (shortId <= 0) {
+        visited = [NSMutableSet set];
+        shortId = DYMFindShortId(conversation, 0, visited, NO);
+        relaxed = shortId > 0;
+    }
 
     NSString *cid = [self stringFromValue:[self valueFromObject:conversation forKey:@"identifier"]];
     if (!cid.length) cid = [self stringFromValue:[self valueFromObject:conversation forKey:@"conversationId"]];
@@ -188,6 +255,7 @@ static long long DYMFindShortId(id obj, NSInteger depth, NSMutableSet *visited) 
         @"cid": cid,
         @"shortId": shortId > 0 ? @(shortId).stringValue : @"",
         @"type": @(type),
+        @"relaxed": @(relaxed),
     };
 }
 
