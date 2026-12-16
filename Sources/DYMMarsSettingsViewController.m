@@ -137,10 +137,13 @@ NSArray * DYMMarsAugmentedSettingsSections(NSArray *sections, id viewModel) {
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = @"运行日志";
+    self.overrideUserInterfaceStyle = UIUserInterfaceStyleUnspecified;
     self.view.backgroundColor = [UIColor systemBackgroundColor];
     _textView = [[UITextView alloc] initWithFrame:self.view.bounds];
     _textView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     _textView.editable = NO;
+    _textView.backgroundColor = [UIColor systemBackgroundColor];
+    _textView.textColor = [UIColor labelColor];
     _textView.font = [UIFont monospacedSystemFontOfSize:12 weight:UIFontWeightRegular];
     [self.view addSubview:_textView];
     self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc]
@@ -172,6 +175,8 @@ NSArray * DYMMarsAugmentedSettingsSections(NSArray *sections, id viewModel) {
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = @"火星助手";
+    // 不强制浅色/深色，跟随宿主 App 与 iOS 系统外观自动切换。
+    self.overrideUserInterfaceStyle = UIUserInterfaceStyleUnspecified;
     self.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
     self.tableView = [[UITableView alloc] initWithFrame:self.view.bounds style:UITableViewStyleInsetGrouped];
     self.tableView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
@@ -230,6 +235,9 @@ NSArray * DYMMarsAugmentedSettingsSections(NSArray *sections, id viewModel) {
     static NSString *cellID = @"cell";
     UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:cellID];
     if (!cell) cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:cellID];
+    cell.backgroundColor = [UIColor secondarySystemGroupedBackgroundColor];
+    cell.textLabel.textColor = [UIColor labelColor];
+    cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
     cell.textLabel.text = @"";
     cell.detailTextLabel.text = @"";
     cell.detailTextLabel.numberOfLines = 0;
