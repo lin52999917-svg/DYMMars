@@ -63,14 +63,24 @@ void DYMMarsShowSettingsFromViewModel(id viewModel) {
     });
 }
 
+void DYMMarsShowSettings(void) {
+    DYMMarsShowSettingsFromViewModel(nil);
+}
+
+static BOOL sDYMMarsSettingsEntryInstalled = NO;
+
+BOOL DYMMarsSettingsEntryInstalled(void) {
+    return sDYMMarsSettingsEntryInstalled;
+}
+
 NSArray * DYMMarsAugmentedSettingsSections(NSArray *sections, id viewModel) {
     if (![sections isKindOfClass:NSArray.class]) return sections;
 
-    // 只在主设置页插（有「账号」分区的页面），子页面不插
+    // 只在主设置页插（有「账号」或「通用」分区的页面），子页面不插
     BOOL isMain = NO;
     for (id section in sections) {
         NSString *header = [DYMMarsReflect valueFromObject:section forKey:@"sectionHeaderTitle"];
-        if ([header isEqualToString:@"账号"]) { isMain = YES; break; }
+        if ([header isEqualToString:@"账号"] || [header isEqualToString:@"通用"]) { isMain = YES; break; }
     }
     if (!isMain) return sections;
 
@@ -111,6 +121,7 @@ NSArray * DYMMarsAugmentedSettingsSections(NSArray *sections, id viewModel) {
 
     NSMutableArray *newSections = [sections mutableCopy];
     [newSections insertObject:section atIndex:0];
+    sDYMMarsSettingsEntryInstalled = YES;
     return newSections;
 }
 
@@ -119,18 +130,35 @@ NSArray * DYMMarsAugmentedSettingsSections(NSArray *sections, id viewModel) {
 @interface DYMMarsLogViewController : UIViewController
 @end
 
-@implementation DYMMarsLogViewController
+@implementation DYMMarsLogViewController {
+    UITextView *_textView;
+}
+
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = @"运行日志";
     self.view.backgroundColor = [UIColor systemBackgroundColor];
-    UITextView *textView = [[UITextView alloc] initWithFrame:self.view.bounds];
-    textView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    textView.editable = NO;
-    textView.font = [UIFont monospacedSystemFontOfSize:12 weight:UIFontWeightRegular];
-    textView.text = [[[DYMMarsManager shared] logs] componentsJoinedByString:@"\n"];
-    [self.view addSubview:textView];
+    _textView = [[UITextView alloc] initWithFrame:self.view.bounds];
+    _textView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    _textView.editable = NO;
+    _textView.font = [UIFont monospacedSystemFontOfSize:12 weight:UIFontWeightRegular];
+    [self.view addSubview:_textView];
+    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc]
+        initWithTitle:@"复制全部" style:UIBarButtonItemStylePlain target:self action:@selector(copyAll)];
 }
+
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    _textView.text = [[[DYMMarsManager shared] logs] componentsJoinedByString:@"\n"];
+    if (_textView.text.length) {
+        [_textView scrollRangeToVisible:NSMakeRange(_textView.text.length - 1, 1)];
+    }
+}
+
+- (void)copyAll {
+    UIPasteboard.generalPasteboard.string = _textView.text ?: @"";
+}
+
 @end
 
 #pragma mark - 设置页
@@ -178,16 +206,22 @@ NSArray * DYMMarsAugmentedSettingsSections(NSArray *sections, id viewModel) {
     switch (section) {
         case 0: return 2;
         case 1: return 2;
-        case 2: return 2;
+        case 2: return 3;
         default: return 0;
     }
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     if (section == 2) {
-        return @"每天到点自动领取一次（需要抖音在运行；错过会在下次打开抖音时补领）。\n"
-               @"首次使用请先打开一次抖音「消息」页，让插件记录会话。\n"
-               @"所有数据只保存在本机，请求走抖音自己的网络栈。";
+        DYMMarsManager *manager = [DYMMarsManager shared];
+        NSMutableString *footer = [NSMutableString string];
+        if (manager.cachedConversationCount == 0) {
+            [footer appendString:@"⚠️ 还没记录到会话：请先打开一次抖音「消息」页，再回来点「立即领取火星」。\n"];
+        }
+        [footer appendString:@"每天到点自动领取一次（需要抖音在运行；错过会在下次打开抖音时补领）。\n"
+                          @"所有数据只保存在本机，请求走抖音自己的网络栈。\n"
+                          @"插件版本 1.0.2"];
+        return footer;
     }
     return nil;
 }
@@ -218,9 +252,16 @@ NSArray * DYMMarsAugmentedSettingsSections(NSArray *sections, id viewModel) {
         cell.selectionStyle = UITableViewCellSelectionStyleDefault;
     } else if (indexPath.section == 1 && indexPath.row == 0) {
         cell.textLabel.text = @"立即领取火星";
-        cell.detailTextLabel.text = manager.running ? @"正在领取…" : @"对所有已记录的好友会话执行一次";
-        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-        cell.selectionStyle = UITableViewCellSelectionStyleDefault;
+        if (manager.running) {
+            cell.detailTextLabel.text = @"正在领取…";
+            UIActivityIndicatorView *spinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
+            [spinner startAnimating];
+            cell.accessoryView = spinner;
+        } else {
+            cell.detailTextLabel.text = @"对所有已记录的好友会话执行一次";
+            cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+            cell.selectionStyle = UITableViewCellSelectionStyleDefault;
+        }
     } else if (indexPath.section == 1 && indexPath.row == 1) {
         cell.textLabel.text = @"上次结果";
         cell.detailTextLabel.text = [NSString stringWithFormat:@"%@\n%@", manager.lastRunAtText, manager.lastResult];
@@ -230,6 +271,11 @@ NSArray * DYMMarsAugmentedSettingsSections(NSArray *sections, id viewModel) {
                                      (unsigned long)manager.cachedConversationCount,
                                      manager.backendDescription];
     } else if (indexPath.section == 2 && indexPath.row == 1) {
+        cell.textLabel.text = @"复制诊断信息";
+        cell.detailTextLabel.text = @"一键复制完整诊断，直接粘贴发给开发者排查";
+        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        cell.selectionStyle = UITableViewCellSelectionStyleDefault;
+    } else if (indexPath.section == 2 && indexPath.row == 2) {
         cell.textLabel.text = @"运行日志";
         cell.detailTextLabel.text = @"查看最近的运行记录";
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
@@ -248,6 +294,9 @@ NSArray * DYMMarsAugmentedSettingsSections(NSArray *sections, id viewModel) {
         [manager runManualClaimWithCompletion:nil];
         [self.tableView reloadData];
     } else if (indexPath.section == 2 && indexPath.row == 1) {
+        UIPasteboard.generalPasteboard.string = [manager diagnosticsText];
+        [self toast:@"已复制，粘贴发给开发者即可"];
+    } else if (indexPath.section == 2 && indexPath.row == 2) {
         [self.navigationController pushViewController:[DYMMarsLogViewController new] animated:YES];
     }
 }
@@ -275,12 +324,23 @@ NSArray * DYMMarsAugmentedSettingsSections(NSArray *sections, id viewModel) {
     [alert addAction:[UIAlertAction actionWithTitle:@"保存" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
         NSInteger hour = alert.textFields[0].text.integerValue;
         NSInteger minute = alert.textFields[1].text.integerValue;
-        if (hour < 0 || hour > 23 || minute < 0 || minute > 59) return;
+        if (hour < 0 || hour > 23 || minute < 0 || minute > 59) {
+            [self toast:@"时间格式不对（小时 0-23，分钟 0-59）"];
+            return;
+        }
         manager.hour = hour;
         manager.minute = minute;
         [self.tableView reloadData];
     }]];
     [self presentViewController:alert animated:YES completion:nil];
+}
+
+- (void)toast:(NSString *)text {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:nil message:text preferredStyle:UIAlertControllerStyleAlert];
+    [self presentViewController:alert animated:YES completion:nil];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [alert dismissViewControllerAnimated:YES completion:nil];
+    });
 }
 
 @end
