@@ -356,9 +356,17 @@ static SEL DYMMarsSyncJSONSelector(id manager) {
 
     NSString *selectorName = NSStringFromSelector(sel);
 
-    // POST 且方法不带 requestSerializer 参数：优先走 jsonObjParams 同步接口（JSON body）
-    if (isPost && ![selectorName containsString:@"requestSerializer:"]) {
-        if ([self sendSyncJSON:manager url:url params:body headers:header timeout:timeout completion:completion]) {
+    // POST 只能使用明确的 JSON 序列化路径；绝不静默退回默认表单编码。
+    if (isPost) {
+        Class jsonSerializer = DYMMarsJSONSerializerClass();
+        BOOL selectorAcceptsSerializer = [selectorName containsString:@"requestSerializer:"];
+        if (!jsonSerializer || !selectorAcceptsSerializer) {
+            if ([self sendSyncJSON:manager url:url params:body headers:header timeout:timeout completion:completion]) {
+                return;
+            }
+            dispatch_async(dispatch_get_main_queue(), ^{
+                completion(DYMMarsError(-7, @"没有可用的 JSON POST 请求路径，已停止发送以避免错误编码"), nil);
+            });
             return;
         }
     }
