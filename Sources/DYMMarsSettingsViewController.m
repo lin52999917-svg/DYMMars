@@ -58,6 +58,8 @@ void DYMMarsShowSettingsFromViewModel(id viewModel) {
 
         UINavigationController *nav = [[UINavigationController alloc]
             initWithRootViewController:[[DYMMarsSettingsViewController alloc] init]];
+        // 导航容器也不锁定外观，避免容器覆盖设置页的动态颜色。
+        nav.overrideUserInterfaceStyle = UIUserInterfaceStyleUnspecified;
         nav.modalPresentationStyle = UIModalPresentationAutomatic;
         [host presentViewController:nav animated:YES completion:nil];
     });
@@ -182,6 +184,9 @@ NSArray * DYMMarsAugmentedSettingsSections(NSArray *sections, id viewModel) {
     self.tableView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     self.tableView.dataSource = self;
     self.tableView.delegate = self;
+    // 明确使用动态分组背景；不要依赖 UITableView 的默认背景推断。
+    self.tableView.backgroundColor = [UIColor systemGroupedBackgroundColor];
+    self.tableView.backgroundView = nil;
     [self.view addSubview:self.tableView];
     self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc]
         initWithBarButtonSystemItem:UIBarButtonSystemItemDone target:self action:@selector(doneTapped)];
